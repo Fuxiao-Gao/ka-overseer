@@ -4,7 +4,7 @@ One Claude Code session that watches all your other Claude Code sessions: who is
 what, which PRs they own, where each PR sits against the human gate, who is stalled waiting on
 you, and a dashboard so you read one table instead of ten transcripts.
 
-![The Overseer dashboard: the red attention band, the sessions table, and the PRs table with drift](docs/images/dashboard.png)
+![The Overseer dashboard: the red attention band, the sessions table, and the PRs table with drift](docs/images/dashboard.jpg)
 
 It came out of running eight to ten parallel sessions on one repo. The two pains it fixes:
 sessions pausing on a question you do not notice for an hour, and the cognitive load of
@@ -29,7 +29,9 @@ taught.
   Disagreements show as *drift*, which in the first live run caught three bot rounds that had
   landed with new threads before their owners knew.
 - **The dashboard** (`overseer/dashboard.html`) is a static page that reloads every minute.
-  The red band on top is the only red on the page: it is the queue of things waiting on you.
+  It opens with "Needs you": the open action items for you, grouped by issue, PR or topic.
+  The state tables are in a closed block below it. The red band in that block is the queue of
+  things waiting on you; the line that opens the block shows how many rows the band holds.
 
 What the Overseer may direct versus only advise, the thresholds, and the ladder (ping, ping,
 notify) are in `docs/escalation.md`. The numbered rules it relays are in `docs/rules.md`; the
@@ -37,17 +39,30 @@ shipped set is the kube-agents team's, edit freely.
 
 ## Quick start
 
+**With an agent:** point a Claude Code session at this repo: *"Install the Overseer from
+https://github.com/bnaylor/ka-overseer, following its INSTALL.md."*  It asks you five questions
+and does the rest.
+
+**By hand:**
+
 1. Put this directory somewhere stable, e.g. `~/ka-overseer`. The code finds its own files.
-2. Edit `overseer/config.json`: your repo, the gating bot login, the advisory bot login (or
-   `""`), the round cap, the regex matching your session names, any checkout path prefixes whose sessions count regardless of name (`cwd_prefixes`), and how the human is named.
-3. `./install.sh` symlinks the skill into `~/.claude/skills/` so every session can see it, and
-   runs the test suite.
+2. Configure: `python3 overseer/configure.py --repo owner/name --gating-bot <login>
+   --advisory-bot <login or ""> --session-pattern '<regex>' [--cwd-prefix <path>] [--human "<name>"]`.
+   It writes `overseer/config.json` (git-ignored, so a pull never touches it); edit that directly for
+   anything else (round cap, ignored check contexts, scope queries). `overseer/config.example.json`
+   shows every key; without a config.json the defaults in `overseer/config.py` apply, which watch
+   no repo and count no bot reviews.
+3. `./install.sh` checks prerequisites, symlinks the skill into `~/.claude/skills/` so every
+   session can see it, and runs the test suite.
 4. In a spare terminal: `zsh overseer/watch.sh`.
 5. Start a Claude Code session in this directory and give it `briefs/overseer-loop.txt` as a
    self-paced `/loop` prompt. It introduces itself to the sessions it finds, pulls GitHub,
    writes `overseer/state.json`, and opens the dashboard.
 6. Add the sentence in `briefs/minder-report-in.txt` to the briefs of your other loops so new
    sessions report on start.
+7. Highly recommend adding at least a planner from `role-examples/`: the session every other
+   session asks before asking you.  The other role examples cover PR and review minders, an issue
+   sweeper, a cluster manager, and worktree cleanup.
 
 Requirements: macOS for `osascript` notifications (set `"notify"` to anything else to
 disable), Python 3.11+ with no third-party packages, `gh` logged in, and a Claude Code with
@@ -57,22 +72,26 @@ cross-session messaging (`ListAgents`, `SendMessage`, `claude agents --json`).
 
 | Path | What |
 | --- | --- |
-| `overseer/ovsr.py` | the CLI: `tick`, `report`, `intro`, `sent`, `assign`, `retire`, `clear`, `rule`, `attention`, `rebuild` |
+| `overseer/ovsr.py` | the CLI: `tick`, `report`, `intro`, `sent`, `assign`, `retire`, `clear`, `rule`, `attention`, `rebuild`, `drift`, `need` |
 | `overseer/state.py` | the state model and every mutation; `state.json` is the single source of truth |
+| `overseer/needs.py` | the action items for the human (`needs.json`): `ovsr.py need add`, `need set`, `need done`, `need drop`, `need list`. The dashboard opens with the open items: one row for each, with a TL;DR that opens to the full item and its text |
 | `overseer/report.py` | the report parser |
 | `overseer/signals.py` | the escalation engine, a pure function over state |
 | `overseer/gh_snapshot.py` | the only place `gh` is called |
 | `overseer/roster.py`, `overseer/watch.sh` | roster reader and the one-minute watcher |
 | `overseer/render.py` | state to dashboard |
-| `overseer/config.json` | deployment settings |
+| `overseer/drift.py`, `overseer/drift-prompt.md` | a PR past the round cap gets a read-only `claude -p` drift review (once per head); the verdict lands as attention. The Overseer fetches the PR history itself; the agent gets Read/Grep/Glob over that bundle and nothing else |
+| `overseer/config.example.json`, `overseer/configure.py` | a sample of the deployment settings, and the flag-driven writer of the real, git-ignored `overseer/config.json` |
 | `overseer/tests/` | `python3 -m pytest overseer/tests -q` |
 | `docs/` | design, protocol, rules, escalation, original brief |
+| `docs/rules.md` | the rules in their general form; the values of one site are in `docs/rules.local.md`, which is not in the repository |
 | `skills/working-with-the-overseer/` | the skill other sessions load |
 | `briefs/` | the Overseer loop brief and the report-in sentence for other briefs |
-| `tools/portify.py` | the transform that extracted this package from its origin repo, for the record |
+| `role-examples/` | starting prompts, permissions and lessons for the planner, minders, cluster manager and worktree cleanup |
+| `INSTALL.md` | step-by-step install for an agent pointed at this repo |
 
-Runtime files the Overseer writes into `overseer/`: `state.json`, `reports.log` (append-only,
-rebuildable), `roster.json`, `dashboard.html`. They are git-ignored here; `reports.log` is
+Runtime files the Overseer writes into `overseer/`: `state.json` (and its lock file `state.json.lock`), `reports.log` (append-only,
+rebuildable), `roster.json`, `dashboard.html`, `drift/`. They are git-ignored here; `reports.log` is
 enough to rebuild the table.
 
 ## Things learned the hard way

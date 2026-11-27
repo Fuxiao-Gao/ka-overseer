@@ -2,8 +2,19 @@ __pycache__/
 *.pyc
 .pytest_cache/
 overseer/state.json
+overseer/state.json.lock
 overseer/reports.log
 overseer/roster.json
 overseer/dashboard.html
 overseer/OVERSEER
 overseer/decisions.log
+overseer/needs.json
+overseer/drift/
+overseer/config.json
+# Local files that must never be committed.
+HANDOFF*.md
+docs/rules.local.md
+docs/planners/*
+!docs/planners/SOUL.md
+!docs/planners/TEMPLATE.md
+.DS_Store

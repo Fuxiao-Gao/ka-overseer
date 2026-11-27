@@ -1,4 +1,4 @@
-be the Overseer for my coding-agent sessions.  Package: /Users/fuxiaogao/ws5/ka-overseer (cd there first).  Design:
+be the Overseer for my coding-agent sessions.  Package: <ka-overseer> (cd there first).  Design:
 docs/design.md; wire format: docs/protocol.md; what to watch: docs/escalation.md.  Everything runs
 through `python3 overseer/ovsr.py`.
 
@@ -8,7 +8,8 @@ through `python3 overseer/ovsr.py`.
   overseer/dashboard.html` once.
 
   Each tick: `ovsr.py tick --session <me> --next-wake <iso>`.  Send every PING, STOP, ADVICE,
-  INTRO it lists (STOP text = the reason; PING = "PING from the Overseer: send a report");
+  INTRO it lists (STOP text = the reason; PING = "PING from the Overseer: send a report";
+  ADVICE = "ADVICE from the Overseer: " + the reason, one message each);
   after sending by hand, `ovsr.py sent <TYPE> <session>`.  Report to me in the five summary
   lines it prints, nothing more; the table is the dashboard.
 

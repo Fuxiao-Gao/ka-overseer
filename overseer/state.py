@@ -1,7 +1,9 @@
 """Overseer state: the single source of truth in state.json. Only ovsr.py writes it."""
+import fcntl
 import json
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -12,6 +14,7 @@ RECENT_REPORT_MIN = 2   # a report this fresh proves the session is alive even i
 GONE_SWEEP_MIN = 10     # gone this long: a restart or rename, not a blip; its question and PR claims are moot
 ROSTER_STATUSES = {"busy", "idle", "waiting", "shell", "gone"}
 OPEN_PR_STATES = {None, "OPEN"}
+NOT_A_PR = "NOT_A_PR"   # the state of a row whose number GitHub says is not a pull request (an issue number from a report)
 
 
 def now_iso():
@@ -24,10 +27,19 @@ def parse_iso(s):
     return datetime.fromisoformat(s)
 
 
+def iso_from_ts(ts):
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def normalize_iso(s):
+    """Any ISO time with an offset, as UTC with a Z, so stored times compare as strings."""
+    return parse_iso(s).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def empty_state():
     return {"updated": None, "rules_version": 9,
             "overseer": {"session": None, "tick": 0, "next_wake": None},
-            "sessions": {}, "prs": {}, "attention": [], "retired": []}
+            "sessions": {}, "prs": {}, "attention": [], "retired": [], "worktrees": None, "snoozes": []}
 
 
 def load_state(path):
@@ -46,6 +58,24 @@ def load_state(path):
 
 _ORPHAN_WHAT = re.compile(r"session gone, owns #(\d+)(?:, #\d+)*; reassign\?")
 _CONFLICT_WHAT = re.compile(r"#(\d+) reported by both (\S+) and (\S+); (\S+) now owner")
+# "lgtm wanted on #3, #4" / "approve + lgtm wanted on #5": one standing item per PR, so a session's next ask
+# can't overwrite it.  It clears when the PR merges, closes, or gets the lgtm label.
+_LGTM_ASK = re.compile(r"(?:approve\s*(?:\+|and|&)\s*)?lgtm\s+wanted\s+on\s+((?:#\d+[\s,&]*(?:and\s+)?)+)", re.I)
+
+
+def lgtm_asks(*texts):
+    """PR numbers named in every "lgtm wanted on #N[, #M]" phrase across the texts, in order, no repeats."""
+    out = []
+    for t in texts:
+        for m in _LGTM_ASK.finditer(t or ""):
+            for n in re.findall(r"#(\d+)", m.group(1)):
+                if int(n) not in out:
+                    out.append(int(n))
+    return out
+
+
+def _lgtm_what(n):
+    return f"lgtm wanted on #{n}"
 
 
 def _provably_auto(item, sessions):
@@ -62,7 +92,22 @@ def _provably_auto(item, sessions):
     if k == "waiting-human":
         row = sessions[s]
         return row["status"] == "waiting-human" and what == (row["needs"] or "waiting on the human")
+    if k == "lgtm-wanted":
+        return what == _lgtm_what(n)
     return True                   # sweep touches no other kind
+
+
+@contextmanager
+def locked(path):
+    """Hold an exclusive lock for one load-modify-save of state.json.  The lock is a sidecar file, so the
+    atomic rename that replaces state.json never drops it.  Without it a slow tick saved over reports
+    filed while it was reading GitHub."""
+    with open(str(path) + ".lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def save_state(state, path):
@@ -81,16 +126,17 @@ def _session_row():
     return {"role": None, "theme": None, "driver": None, "cadence_min": None, "mode": None,
             "rules_ack": None, "prs": [], "status": None, "roster_status": None, "kind": None,
             "needs": None, "status_detail": None, "last_report": None, "last_activity": None, "last_poke": None,
-            "started_at": None, "gone_since": None, "ladder": 0, "note": None}
+            "started_at": None, "gone_since": None, "ladder": 0, "note": None, "cwd": None}
 
 
 def _pr_row():
     return {"owner": None, "title": None, "head": None, "branch": None, "url": None,
-            "state": None, "mergeable": None, "checks": None, "unresolved_threads": None,
+            "state": None, "mergeable": None, "checks": None, "unresolved_threads": None, "unanswered_threads": None,
             "rounds": None, "rounds_prev": None, "advisory_rounds": None, "hold": None, "lgtm": None,
             "approved": None, "reviewers": [], "last_activity": None, "updated_at": None,
+            "merged_at": None, "closed_at": None,
             "last_owner_report": None, "owner_belief": None, "drift": None,
-            "snapshot_error": None, "hazards": None, "pending_orphan": False}
+            "snapshot_error": None, "hazards": None, "pending_orphan": False, "scopes": None}
 
 
 def session(state, name):
@@ -113,6 +159,57 @@ def add_attention(state, session_name, kind, pr_number, what, now):
             "since": now, "what": what, "notified": False, "manual": False}
     state["attention"].append(item)
     return item
+
+
+def snooze(state, session_name, kind, pr):
+    """Clear an item and keep it quiet while the PR's head stays where it is now.
+    A head change (any push) drops the snooze and lets the signal re-raise."""
+    item_id = attention_id(session_name, kind, pr)
+    clear_attention(state, item_id)
+    head = (state["prs"].get(str(pr)) or {}).get("head")
+    state.setdefault("snoozed", {})[item_id] = head
+    return item_id
+
+
+def snoozed(state, session_name, kind, pr):
+    """True while the snooze's pinned head is still the PR's head; drops a stale snooze."""
+    item_id = attention_id(session_name, kind, pr)
+    sn = state.get("snoozed") or {}
+    if item_id not in sn:
+        return False
+    if sn[item_id] == (state["prs"].get(str(pr)) or {}).get("head"):
+        return True
+    del sn[item_id]
+    return False
+
+
+def add_snooze(state, session_name, pr, kind, hours, reason, now):
+    """Keep PING and ADVICE of this kind ("*": any) for this session and PR (None: no PR) quiet for `hours`.
+    The same key again replaces the old entry."""
+    until = iso_from_ts(parse_iso(now).timestamp() + hours * 3600)
+    entry = {"session": session_name, "pr": pr, "kind": kind, "until": until, "reason": reason, "set": now}
+    rest = [e for e in state.get("snoozes") or [] if (e["session"], e["pr"], e["kind"]) != (session_name, pr, kind)]
+    state["snoozes"] = rest + [entry]
+    return entry
+
+
+def remove_snoozes(state, session_name, pr, kind):
+    """Drop the matching snoozes ("*" drops every kind for that session and PR); returns how many went."""
+    before = state.get("snoozes") or []
+    state["snoozes"] = [e for e in before if not (e["session"] == session_name and e["pr"] == pr
+                                                    and kind in ("*", e["kind"]))]
+    return len(before) - len(state["snoozes"])
+
+
+def prune_snoozes(state, now):
+    state["snoozes"] = [e for e in state.get("snoozes") or [] if parse_iso(e["until"]) > parse_iso(now)]
+
+
+def active_snooze(state, session_name, pr, kind, now):
+    """The unexpired snooze that covers this signal, or None."""
+    return next((e for e in state.get("snoozes") or []
+                 if e["session"] == session_name and e["pr"] == pr and e["kind"] in ("*", kind)
+                 and parse_iso(e["until"]) > parse_iso(now)), None)
 
 
 def clear_attention(state, item_id):
@@ -144,31 +241,35 @@ def apply_report(state, report, now):
         row["status"] = report["status"]
         row["needs"] = report.get("needs")
         row["status_detail"] = report.get("status_detail")
-    # PR ownership
-    reported = sorted(report["prs"])
-    for old in row["prs"]:
-        if old not in reported and state["prs"].get(str(old), {}).get("owner") == name:
-            heirs = _claimants(state, old, exclude={name}, live_only=True) or _claimants(state, old, exclude={name})
-            heir = heirs[0] if heirs else None
-            hand_off(state, old, heir)
-            if heir and not is_live(state, heir):   # only absent sessions list it; the tick raises the orphan once
-                state["prs"][str(old)]["pending_orphan"] = True   # GitHub is read, so a merge raises nothing
-    row["prs"] = reported
-    for number, belief in report["prs"].items():
-        p = pr(state, number)
-        if p["owner"] not in (None, name):
-            other = p["owner"]
-            disputed = any(i["kind"] == "ownership-conflict" and i["pr"] == number for i in state["attention"])
-            if other in _claimants(state, number, live_only=True) and not disputed:   # a gone owner cannot drive it
-                item = add_attention(state, name, "ownership-conflict", number,
-                                     f"#{number} reported by both {other} and {name}; {name} now owner", now)
-                if item:
-                    new.append(item)
-        p["owner"] = name
-        p["last_owner_report"] = now
-        p["owner_belief"] = {"rounds": belief["rounds"], "threads": belief["threads"], "hold": belief["hold"]}
+    # PR ownership.  `prs: unchanged` (None) keeps the last list, beliefs and all.
+    reported = list(row["prs"])
+    if report["prs"] is not None:
+        reported = sorted(report["prs"])
+        for old in row["prs"]:
+            if old not in reported and state["prs"].get(str(old), {}).get("owner") == name:
+                heirs = _claimants(state, old, exclude={name}, live_only=True) or _claimants(state, old, exclude={name})
+                heir = heirs[0] if heirs else None
+                hand_off(state, old, heir)
+                if heir and not is_live(state, heir):   # only absent sessions list it; the tick raises the orphan once
+                    state["prs"][str(old)]["pending_orphan"] = True   # GitHub is read, so a merge raises nothing
+        row["prs"] = reported
+        for number, belief in report["prs"].items():
+            p = pr(state, number)
+            if p["owner"] not in (None, name):
+                other = p["owner"]
+                disputed = any(i["kind"] == "ownership-conflict" and i["pr"] == number for i in state["attention"])
+                if other in _claimants(state, number, live_only=True) and not disputed \
+                        and p.get("state") != NOT_A_PR:   # a gone owner cannot drive it; an issue number has no owner to dispute
+                    item = add_attention(state, name, "ownership-conflict", number,
+                                         f"#{number} reported by both {other} and {name}; {name} now owner", now)
+                    if item:
+                        new.append(item)
+            p["owner"] = name
+            p["last_owner_report"] = now
+            p["owner_belief"] = {"rounds": belief["rounds"], "threads": belief["threads"], "hold": belief["hold"]}
     # attention for waiting-human
-    if row["status"] == "waiting-human":
+    only_lgtm = bool(row["needs"]) and not re.sub(r"[\s,;.&+]|and", "", _LGTM_ASK.sub("", row["needs"]))
+    if row["status"] == "waiting-human" and not only_lgtm:   # a pure lgtm ask lives in its own items below
         what = row["needs"] or "waiting on the human"
         named = re.search(r"#(\d+)", what)
         pr_number = int(named.group(1)) if named else (reported[0] if reported else None)
@@ -185,9 +286,31 @@ def apply_report(state, report, now):
             new.append(item)
     else:
         _clear_kind(state, name, "waiting-human")
+    for n in lgtm_asks(report.get("needs"), report.get("status_detail"), report.get("note")):
+        if snoozed(state, name, "lgtm-wanted", n):
+            continue
+        pr(state, n)                     # tracked, so the tick reads its labels and state
+        item = add_attention(state, name, "lgtm-wanted", n, _lgtm_what(n), now)
+        if item:
+            new.append(item)
     sweep(state, now)
     state["updated"] = now
     return new
+
+
+def answer_waiting(state, name, now):
+    """A DECISION went to `name`: the human answered, so the session is no longer waiting on him.
+
+    Its waiting-human item closes, and the row reads as working on the answer until its next
+    report says what it really is doing. Returns True when it was waiting-human.
+    """
+    row = state["sessions"].get(name)
+    if row is None or row["status"] != "waiting-human":
+        return False
+    row.update(status="working", needs=None, status_detail=f"acting on a DECISION sent {now[11:16]}Z; report pending")
+    _clear_kind(state, name, "waiting-human")
+    state["updated"] = now
+    return True
 
 
 def _owned_open_prs(state, name):
@@ -278,7 +401,8 @@ def _taken_over(state, item):
     """The question's PR merged or closed, or passed to a live session: someone else carries it now."""
     p = state["prs"].get(str(item["pr"]), {})
     owner = p.get("owner")
-    return p.get("state") not in OPEN_PR_STATES or (owner not in (None, item["session"]) and is_live(state, owner))
+    # a number that is not a PR did not merge or close: its question stays
+    return p.get("state") in ("MERGED", "CLOSED") or (owner not in (None, item["session"]) and is_live(state, owner))
 
 
 def sweep(state, now):
@@ -315,6 +439,10 @@ def sweep(state, now):
             # widened: _raise_orphan rewrites it and notifies again
         elif item["kind"] == "gone-question" and item["pr"] is not None and _taken_over(state, item):
             state["attention"].remove(item)
+        elif item["kind"] == "lgtm-wanted" and item["pr"] is not None:
+            p = state["prs"].get(str(item["pr"])) or {}
+            if p.get("lgtm") or p.get("state") not in OPEN_PR_STATES:
+                state["attention"].remove(item)
 
 
 def apply_roster(state, roster, now):
@@ -326,6 +454,7 @@ def apply_roster(state, roster, now):
         seen.add(name)
         row = session(state, name)
         row["kind"] = a.get("kind")
+        row["cwd"] = a.get("cwd") or row["cwd"]
         row["started_at"] = a.get("started_at") or row["started_at"]
         if row["roster_status"] != a["status"]:
             row["last_activity"] = now
@@ -334,7 +463,7 @@ def apply_roster(state, roster, now):
         _clear_kind(state, name, "orphan")
         _clear_kind(state, name, "gone-question")    # back on the roster: a live session re-raises what it still needs
         if a["status"] == "waiting":
-            already = any(i["session"] == name and i["kind"] in ("waiting-bnaylor", "waiting-human") for i in state["attention"])
+            already = any(i["session"] == name and i["kind"] == "waiting-human" for i in state["attention"])
             if not already:                          # the session announced this stall itself; one item is enough
                 owned = _owned_open_prs(state, name)
                 item = add_attention(state, name, "waiting", owned[0] if owned else None,

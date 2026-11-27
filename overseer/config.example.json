@@ -1,10 +1,11 @@
 {
-  "repo": "gke-labs/kube-agents",
-  "human": "Fuxiao",
-  "human_short": "Fuxiao",
-  "session_pattern": "^(kube-agents-|overseer)",
-  "gating_bot": "kube-agents-bot",
-  "advisory_bot": "kyber775",
+  "repo": "your-org/your-repo",
+  "human": "the human",
+  "human_short": "human",
+  "session_pattern": "^(worker-|planner|overseer)",
+  "gating_bot": "your-review-bot",
+  "advisory_bot": "",
+  "gating_check": "AI Review",
   "round_cap": 6,
   "ignored_check_contexts": [
     "tide"
@@ -25,10 +26,6 @@
   },
   "notify": "osascript",
   "cwd_prefixes": [
-    "/Users/fuxiaogao/ws1",
-    "/Users/fuxiaogao/ws2",
-    "/Users/fuxiaogao/ws3",
-    "/Users/fuxiaogao/ws4",
-    "/Users/fuxiaogao/ws5"
+    "/path/to/your/checkouts"
   ]
 }

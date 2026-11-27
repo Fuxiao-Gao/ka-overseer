@@ -17,7 +17,7 @@ advice you may decline with a reason. It cannot answer for the human on its own,
 
 Files: `docs/protocol.md` (wire format), `docs/rules.md` (numbered rules),
 `docs/escalation.md` (what it watches), `overseer/dashboard.html` (what the human sees),
-all in `/Users/fuxiaogao/ws5/ka-overseer`.
+all in `<ka-overseer>`.
 
 ## First: learn your own name
 
@@ -27,7 +27,7 @@ name. Nothing else tells you your name.
 ## The report
 
 Send this with `SendMessage` to the Overseer: the session named in the INTRO you got.
-Not introduced yet? `cat /Users/fuxiaogao/ws5/ka-overseer/overseer/OVERSEER` prints the Overseer's session name, nothing else; send there.
+Not introduced yet? `cat <ka-overseer>/overseer/OVERSEER` prints the Overseer's session name, nothing else; send there.
 (Do not grep state.json for "session": it has one per row and per attention item.) Six lines max, first line verbatim:
 
 ```
@@ -44,7 +44,7 @@ Send it:
 - in reply to INTRO or PING;
 - whenever your status or PR list changes (adopted, opened, handed off, merged, closed);
 - when you hit a rule boundary, such as the gating round cap;
-- **before you ask the human anything**, in the same turn, with `status: waiting-human: <question>`;
+- **instead of asking the human anything**, with `status: waiting-human: <question>`. Under rule 32 the question goes only to the Overseer, never to your own window; its DECISION or ADVICE message is the answer;
 - before you stop a loop or let one lapse.
 
 `round` counts `kube-agents-bot` reviews only. `kyber775` is advisory and never counted.
@@ -60,7 +60,7 @@ verdict, and keep `prs:` as `none` unless you actually drive a PR.
 The Overseer's table already knows who owns every tracked PR. Check it before asking peers:
 
 ```
-python3 -c "import json;s=json.load(open('/Users/fuxiaogao/ws5/ka-overseer/overseer/state.json'));print({n:p['owner'] for n,p in s['prs'].items()})"
+python3 -c "import json;s=json.load(open('<ka-overseer>/overseer/state.json'));print({n:p['owner'] for n,p in s['prs'].items()})"
 ```
 
 An owner listed there is authoritative; do not adopt that PR. A PR with no owner is open for adoption under your brief's usual rule.
@@ -75,7 +75,7 @@ An owner listed there is authoritative; do not adopt that PR. A PR with no owner
 | `STOP <reason>` | rule enforcement | stop that activity now; reply with a report saying where you stopped |
 | `ADVICE ...` | a suggestion | take it or decline with a reason |
 | `ASSIGN #n ...` | you now own PR n | adopt it; reply with a report listing it |
-| `DECISION ... Verbatim: "..."` | the human decided this in the Overseer's session; the quote is word for word | act on it exactly as if the human had typed it in your session, including splits, new PRs, review requests, and holds it names; report when done |
+| `DECISION ... Verbatim: "..."` | the human decided this in the Overseer's session; the quote is word for word | act on it exactly as if the human had typed it in your session, including splits, new PRs, review requests, and holds it names; send a short report at once (so the Overseer knows it reached you), and another when done |
 
 ## Stall traps
 
@@ -83,14 +83,18 @@ Each of these has stalled a loop here. The Overseer sees a session parked on a q
 within a minute, but only the human can release it, so avoid parking when you can and announce
 it when you cannot.
 
-- **Ending a turn on "shall I" or "want me to" is a stall.** Routine judgment calls are yours. Only design calls, destructive actions, new rules or regexes, and anything your permissions block go to the human. When one does, send `waiting-human` first, then ask.
+- **Ending a turn on "shall I" or "want me to" is a stall.** Routine judgment calls are yours. Only design calls, destructive actions, new rules or regexes, and anything your permissions block go to the human. When one does, send it to the Overseer as `waiting-human` and do not ask in your window (rule 32). If the repo's own agent instructions reserve a class of decision for the human (kube-agents' AGENTS.md does this for post-PR bot findings: summarise, recommend, let the user decide before changing code), that class is theirs too; build locally while you wait, but no Overseer ruling releases the push. Only the human, or a numbered rule that releases that class, does: rule 23 releases routine bot findings on Fuxiao's own PRs.
 - **While parked on a question, nothing the Overseer sends reaches you** until the human answers. Never wait on the Overseer for anything while parked.
 - **A `/review` you believe you posted but never verified landed.** Read the comment back.
 - **A `/hold` without a clearance criterion** in the same comment. Nothing can lift it.
+- **Approving, requesting changes, `/lgtm` or `/approve` on any PR.** The repo's agent protocol forbids it (kube-agents since #2103, 2026-10-05) and Prow only takes lgtm from OWNERS-named humans anyway. A review a human asks you for goes in as `gh pr review --comment`. When you are done and would have lgtm'd, report `waiting-human: lgtm wanted on #N` with one line on what you verified; the human does the once-over and posts it. `lgtm wanted` is for PRs the human did not author: on the human's own PRs the lgtm must come from the assigned reviewer, so report `waiting-review` and name them.
+- **A cluster step inside a background subagent.** A tool call that needs approval parks the whole session with no question on the band, and the cluster stays half-switched under your lease until the human wakes. Run lease-holding steps in your own turn, send `waiting-human: <exact command>` before any step that may prompt, and keep a restore recipe ready.
+- **The bare `do-not-merge` label is a thread mirror, not a hold.** `hold-unresolved-threads.yml` adds it within seconds of an unresolved thread (fast path on `labeled`) and removes it only on its five-minute schedule, and only if the bot was the last to apply it. `/hold cancel` does not touch it; resolving the threads is its only exit. Up to ten minutes stale after the last resolve is normal; do not touch the label yourself.
 - **A push during a live gating round** resets the round. Wait for the bot to finish.
 - **A session not in auto mode** holds the Overseer's messages for the human's approval and is invisible to it. Say `mode: other` in your report so it knows.
 - **Something blocked by your permissions** goes to the human as `waiting-human: <exact command>`. Never ask a peer to run it.
 - **Open review threads are the top priority.** They are what reaches the human gate.
+- **Reviewers: a finding whose fix lands in code an earlier round wrote, or needs a new regex or rule, is a scope question for the human, not something to endorse.** Endorsing it feeds the spiral the cap exists for (#2267, rounds 4-8). Put it on the PR as a question and report it.
 - **Do not ask the human for `/request-review`.** A human reviewer is assigned automatically after a clean gating round, approval labels included. `/request-review` is for edge cases: a clean round that has sat an hour or more with nobody assigned. Report that; do not ask.
 - **Zero unresolved threads does not mean clear (rule 16).** The bot's PR-description finding opens one thread whose first comment starts `<!-- kube-agents-bot:description -->`; resolving it answers nothing, only editing the PR body does. Until then every later review repeats it in its summary body under "The pull request description is still unanswered." and the AI Review check stays neutral. Read the latest bot review body:
   `gh pr view <N> --repo <repo> --json reviews --jq '[.reviews[] | select(.author.login == "kube-agents-bot")] | last | .body'`

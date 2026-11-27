@@ -13,8 +13,20 @@ Signals checked each tick for sessions that have not self-reported:
 | Gone from roster while owning open PRs | immediate | attention item "orphan", offer reassignment |
 | Unresolved threads untouched, owner silent | 2 h | PING; attention after one more tick |
 | Red check | 1 h | PING; attention after one more tick |
-| Parked waiting-review, no reviewer assigned | 1 day | ADVICE (request review); attention after one more tick |
+| Parked waiting-review, no reviewer assigned (not for a draft) | 1 day | ADVICE (request review); attention after one more tick |
 | Gating rounds | 6 or more | STOP, attention item "drift check" |
+| An owned PR merged or closed | the tick whose fresh GitHub read sees it | ADVICE to the live owner, once: drop it from `prs:`, remove the worktree |
+| The gating bot posted a new round on an owned open PR | same; not at the round cap, not to a review-minder, not if the owner already reported that round | ADVICE to the live owner, once: read it and handle the findings |
+
+The merge, close and new-round notices are news, not stalls: they skip the ladder and do not hold back a PING.
+
+`ovsr.py snooze <session> <pr|-> <kind|*> --hours N "<reason>"` quiets a session that waits on purpose
+(a red the human chose, a PR parked on a reviewer). Until the snooze ends, the tick drops each PING and
+ADVICE of that kind (`*`: any kind) for that session and PR (`-`: actions with no PR). STOP and INTRO are
+never dropped. A dropped PING does not move the ladder or the poke timer, and it does not use the
+session's one PING per tick, so its other PRs are still checked. The tick deletes ended snoozes and shows
+the count on its tick line; `ovsr.py unsnooze <session> <pr|-> <kind|*>` ends them early (`*`: every kind).
+Unlike `clear --snooze`, a push does not end it.
 
 Ladder for a non-reporting session: PING with an idle subscription (1) → next tick PING
 again (2) → attention item and one notification (3). The idle notice carries a summary of the
@@ -62,3 +74,12 @@ Notification: `osascript -e 'display notification "<session>: <what>" with title
 `orphan`, `drift-check`, `stalled`, `red`, `threads`, `no-reviewer`,
 `ownership-conflict`, `gone-question`. An id notifies once. The same id reopened after being cleared
 notifies again.
+
+## Rulings the Overseer may not make
+
+- **Decisions the repo reserves for the human.** If the target repo's agent instructions say the user
+  decides something before code changes (kube-agents: post-PR bot findings, fix / push back / defer),
+  a session sitting `waiting-human` on it is correct, not stalled. Keep the item on the band with the
+  session's recommendation attached; an Overseer "it's your call" does not release it. Verify such
+  clauses against the upstream default branch, not a local checkout.
+- `ovsr.py clear <id> --snooze` clears an explained item (a stale red on an old merge ref, say) and keeps it quiet while the PR head stays put; the next push drops the snooze and the signal re-raises on its own.

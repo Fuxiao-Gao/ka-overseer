@@ -5,7 +5,7 @@ dashboard, relays rules, and pokes stalled sessions. This file is the wire forma
 Sessions learn their own name from the first line of `ListAgents`.
 
 Scope: sessions named sessions matching `session_pattern` in `overseer/config.json`. Reports go to the session named in the
-INTRO you received. If you have not been introduced, `cat /Users/fuxiaogao/ws5/ka-overseer/overseer/OVERSEER` prints the
+INTRO you received. If you have not been introduced, `cat <ka-overseer>/overseer/OVERSEER` prints the
 Overseer's session name and nothing else (the tick keeps it current); send there. Do not grep
 state.json for "session", it has one per row. If the file is missing, `ListAgents` and send to
 the session whose name starts with `overseer`.
@@ -47,10 +47,12 @@ Each starts with a fixed first word.
 | `STOP <reason>` | rule enforcement: halt the named activity | a report describing where you stopped |
 | `ADVICE <text>` | a suggestion; may be declined with a reason | optional reply |
 | `ASSIGN #<pr> <hazards>` | take ownership of this PR | a report listing the PR |
-| `DECISION ... Verbatim: "<quote>"` | a decision the human made in the Overseer's session, quoted word for word | act on it as on an instruction typed in your session, including outward-facing steps it names; report when done |
+| `DECISION ... Verbatim: "<quote>"` | a decision the human made in the Overseer's session, quoted word for word | act on it as on an instruction typed in your session, including outward-facing steps it names; send a short report at once, and another when done |
 
 DECISION is sent only after the human has said the quoted words in the Overseer's session; the
-Overseer never paraphrases a decision into one and logs each in `decisions.log`. STOP is sent only for a written rule in `rules.md`. The current STOP cases are: gating rounds
+Overseer never paraphrases a decision into one and logs each in `decisions.log`. A DECISION to a
+session that reported `waiting-human` closes its waiting-human item and shows it as working on the
+answer until its next report. STOP is sent only for a written rule in `rules.md`. The current STOP cases are: gating rounds
 at or past the cap, a push during a live gating round, and a `/hold` placed without a
 clearance criterion.
 
